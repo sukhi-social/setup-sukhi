@@ -101,8 +101,23 @@ class SyncTest < Minitest::Test
     @bin = File.join(@tmp, "bin")
     @log = File.join(@tmp, "calls")
     FileUtils.mkdir_p(@bin)
-    # 偽物: systemctl は呼ばれ方を記録、podman inspect は FAKE_UNHEALTHY の unit だけ unhealthy、cosign は成功
-    File.write(File.join(@bin, "systemctl"), "#!/bin/sh\necho \"$*\" >>\"$FAKE_LOG\"\n")
+    # 偽物: systemctl は呼ばれ方を記録し、止めた unit を覚える(stop で止まり、restart で起き、try-restart は
+    # 止まっているものを起こさない。is-active は止まっていれば失敗)。podman inspect は FAKE_UNHEALTHY の unit だけ
+    # unhealthy、cosign は成功
+    File.write(File.join(@bin, "systemctl"), <<~'SH')
+      #!/bin/sh
+      echo "$*" >>"$FAKE_LOG"
+      [ "$1" = --user ] && shift
+      down="$FAKE_LOG.down"
+      touch "$down"
+      for last; do :; done
+      case "$1" in
+        stop) echo "$last" >>"$down" ;;
+        restart) grep -vxF "$last" "$down" >"$down.t"; mv "$down.t" "$down" ;;
+        is-active) grep -qxF "$last" "$down" && exit 1 ;;
+      esac
+      exit 0
+    SH
     File.write(File.join(@bin, "podman"), "#!/bin/sh\n[ \"$1\" = pull ] && echo \"podman $*\" >>\"$FAKE_LOG\"\nfor last; do :; done\ncase \" $FAKE_UNHEALTHY \" in *\" $last \"*) echo unhealthy;; *) echo healthy;; esac\n")
     File.write(File.join(@bin, "cosign"), "#!/bin/sh\nexit 0\n")
     FileUtils.chmod(0o755, Dir.glob(File.join(@bin, "*")))
@@ -134,6 +149,9 @@ class SyncTest < Minitest::Test
   end
 
   def teardown = FileUtils.rm_rf(@tmp)
+
+  # 人が手で止めた unit(切りかえの日に gateway だけ止めて、データを移してから当てる、など)
+  def stopped(unit) = File.open("#{@log}.down", "a") { |f| f.puts("#{unit}.service") }
 
   def test_check_changes_nothing
     assert_equal 0, run_sync("--check")
@@ -188,12 +206,12 @@ class SyncTest < Minitest::Test
     assert_empty calls
   end
 
-  def test_only_the_changed_unit_is_try_restarted
+  def test_only_the_changed_unit_is_restarted
     run_sync("--apply")
     manifest("test", "sha-aaaaaaa", D2, D1)
     commit("c3")
     assert_equal 0, run_sync("--apply")
-    assert_equal ["try-restart sukhi-gateway.service"], calls
+    assert_equal ["restart sukhi-gateway.service"], calls
   end
 
   def test_version_bump_restarts_sukhi_units_but_not_nats
@@ -201,7 +219,17 @@ class SyncTest < Minitest::Test
     manifest("test", "1.0.0", D2, D2)
     commit("c4")
     assert_equal 0, run_sync("--apply")
-    assert_equal ["try-restart sukhi-gateway.service", "try-restart sukhi-web-next.service"], calls
+    assert_equal ["restart sukhi-gateway.service", "restart sukhi-web-next.service"], calls
+  end
+
+  def test_apply_starts_a_unit_that_was_stopped
+    run_sync("--apply")
+    stopped("sukhi-gateway")
+    manifest("test", "sha-aaaaaaa", D2, D1)
+    commit("c3s")
+    # 止めてあった unit も、新しい版で起こす(起こさないと unhealthy になり、前の版へ戻ってしまう)
+    assert_equal 0, run_sync("--apply")
+    assert_equal ["restart sukhi-gateway.service"], calls
   end
 
   def test_unhealthy_rolls_back_rejects_and_is_not_retried
@@ -223,7 +251,7 @@ class SyncTest < Minitest::Test
     commit("c5b")
     assert_equal 1, run_sync("--apply", unhealthy: "sukhi-web-next")
     # 止まっている unit は、前の版で起こす(try-restart は止まっているものには何もしない)
-    assert_equal ["try-restart sukhi-gateway.service", "try-restart sukhi-web-next.service",
+    assert_equal ["restart sukhi-gateway.service", "restart sukhi-web-next.service",
                   "restart sukhi-gateway.service", "restart sukhi-web-next.service"], calls
   end
 
@@ -234,7 +262,7 @@ class SyncTest < Minitest::Test
     commit("c6")
     assert_equal 1, run_sync("--apply", unhealthy: "sukhi-web-next")
     # 新しい版で消えた unit は、前の版では動いていたので、戻すときに起こす(依存の先頭から)
-    assert_equal ["stop sukhi-nats.service", "try-restart sukhi-gateway.service", "try-restart sukhi-web-next.service",
+    assert_equal ["stop sukhi-nats.service", "restart sukhi-gateway.service", "restart sukhi-web-next.service",
                   "restart sukhi-nats.service", "restart sukhi-gateway.service", "restart sukhi-web-next.service"], calls
   end
 

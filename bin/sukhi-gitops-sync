@@ -483,11 +483,10 @@ module Sukhi
       status.empty? || status == "healthy"
     end
 
-    # 動いていれば再起動(try-restart)、新しい unit は起こす(restart)
+    # 変わった unit は、止まっていても新しい版で起こす(restart)。try-restart では、手で止めてあった unit
+    # (切りかえの日に gateway だけ止めてデータを移す、など)が起きず、unhealthy で前の版へ戻ってしまう
     def restart_set(plan)
-      plan[:restart].all? do |u|
-        plan[:new].include?(u) ? sctl("restart", "#{u}.service") : sctl("try-restart", "#{u}.service")
-      end
+      plan[:restart].all? { |u| sctl("restart", "#{u}.service") }
     end
 
     def apply(new_dir, plan, target, last)
