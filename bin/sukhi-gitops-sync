@@ -39,8 +39,9 @@ module Sukhi
     ZERO = "0" * 64
     IMAGE_FORM = /\A[^@]+:[^@:\/]+@sha256:[0-9a-f]{64}\z/.freeze
     DEFAULT_SIGNER_RE =
-      '^https://github\.com/sukhi-social/sukhi-fedi/\.github/workflows/' \
-      '(release\.yml@refs/tags/v.+|combined-sha\.yml@refs/heads/main)$'
+      '^https://github\.com/sukhi-social/' \
+      '(sukhi-fedi/\.github/workflows/(release\.yml@refs/tags/v.+|combined-sha\.yml@refs/heads/main)' \
+      '|sukhi-matrix/\.github/workflows/image\.yml@refs/heads/main)$'
 
     def initialize(mode:, clear_overrides:, approved: false, env: ENV)
       @mode = mode
